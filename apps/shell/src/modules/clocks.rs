@@ -858,10 +858,14 @@ pub fn depth_note(ui: &Ui, r: Rect, bounds: Rect) -> Option<&'static str> {
     if !crate::ui::still_wallpaper(ui.config, ui.state) {
         return Some("depth_moving");
     }
-    let Some((number, _)) = &ui.state.wallpaper else {
+    // Only the main monitor's wallpaper is looked into.
+    if ui.state.shows_own_wall(ui.monitor) {
+        return Some("depth_other_monitor");
+    }
+    let Some((number, _)) = ui.state.wallpaper_on(ui.monitor) else {
         return Some("depth_missing");
     };
-    match &ui.state.subject {
+    match ui.state.subject_on(ui.monitor) {
         Some((of, Some(subject))) if of == number => {
             (!subject_under(subject, r, bounds)).then_some("depth_apart")
         }
@@ -888,9 +892,10 @@ fn subject_under(subject: &norbanner_shell::subject::Subject, r: Rect, bounds: R
 /// The wallpaper's subject again over `r`, exactly where the wallpaper (over
 /// `bounds`) has it: what was drawn there ends up behind it.
 pub fn subject_over(ui: &mut Ui, r: Rect, bounds: Rect) {
-    if let (Some((of, Some(subject))), Some((number, wall))) =
-        (&ui.state.subject, &ui.state.wallpaper)
-        && of == number
+    if let (Some((of, Some(subject))), Some((number, wall))) = (
+        ui.state.subject_on(ui.monitor),
+        ui.state.wallpaper_on(ui.monitor),
+    ) && of == number
     {
         ui.p.image_window_of(
             subject_key(*number),

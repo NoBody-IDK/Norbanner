@@ -844,6 +844,7 @@ impl App {
             let pointer = desk.pointer;
             let pressed = desk.pressed.is_some() || desk.drag.is_some();
             let scale = desk.scale;
+            let monitor = desk.monitor;
             let mut hits = Vec::new();
             let mut placed = Vec::new();
             let config = &self.config;
@@ -858,7 +859,9 @@ impl App {
             {
                 let surface = desk.surface();
                 let (w, h) = (surface.width, surface.height);
-                look.wallpaper = self.gpu.wallpaper_picture(&state.wallpaper, w, h);
+                look.wallpaper = self
+                    .gpu
+                    .wallpaper_picture(state.wallpaper_on(monitor), w, h);
             }
             let drawn = self.gpu.frame_clear(desk.surface(), 96.0 * scale, |p| {
                 p.glass = glass;
@@ -877,6 +880,7 @@ impl App {
                     pressed,
                     now,
                     layer: palette.surface_container,
+                    monitor,
                 };
                 placed = widgets::draw(
                     &mut ui,
@@ -929,6 +933,7 @@ impl App {
         let desk = &mut self.desks[i];
         let bounds = desk.bounds();
         let scale = desk.scale;
+        let monitor = desk.monitor;
         let moving = if alone && desk.drag.is_none() {
             let around: Vec<Rect> = desk
                 .icons
@@ -956,7 +961,9 @@ impl App {
         {
             let surface = desk.surface();
             let (w, h) = (surface.width, surface.height);
-            look.wallpaper = self.gpu.wallpaper_picture(&state.wallpaper, w, h);
+            look.wallpaper = self
+                .gpu
+                .wallpaper_picture(state.wallpaper_on(monitor), w, h);
         }
         let pointer = desk.pointer;
         // What can be pressed on them does not move: the last whole frame's
@@ -977,6 +984,7 @@ impl App {
                     pressed: false,
                     now,
                     layer: palettes.0.surface_container,
+                    monitor,
                 };
                 widgets::draw_moving(&mut ui, bounds, &config.desktop.widgets, &moving, palettes);
             });

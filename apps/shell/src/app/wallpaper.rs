@@ -11,7 +11,7 @@ use std::{
 
 use norbanner_shell::wallpaper::{self, Media, media};
 use windows::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, RECT},
     System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
 };
 
@@ -24,6 +24,37 @@ use crate::{
     },
     strings::word,
 };
+
+/// The wallpaper files to read, the likeliest first: the main monitor's
+/// (the colours, and every monitor with none of its own) and each other
+/// monitor's, by its rectangle.
+pub(super) struct WallFiles {
+    pub main: Vec<PathBuf>,
+    pub others: Vec<(RECT, Vec<PathBuf>)>,
+}
+
+impl WallFiles {
+    /// What each monitor shows; the main monitor is the one at the virtual
+    /// screen's origin. Without the monitors (COM refused them), the one
+    /// list for all of them. Requires COM on the thread.
+    fn seen(live: &str) -> Self {
+        let monitors = wallpaper::monitors();
+        let mut each = wallpaper::visible_on(&monitors, live);
+        match each
+            .iter()
+            .position(|(rect, _)| rect.left == 0 && rect.top == 0)
+        {
+            Some(main) => {
+                let (_, main) = each.swap_remove(main);
+                Self { main, others: each }
+            }
+            None => Self {
+                main: wallpaper::visible(live),
+                others: Vec::new(),
+            },
+        }
+    }
+}
 
 /// How long the animated wallpaper waits for the picture that replaces it
 /// to be read, so nothing else shows in between.
@@ -102,12 +133,19 @@ impl App {
             });
     }
 
-    /// The file the colours and the glass are made from: the picture being
-    /// set, else what is seen.
-    pub(super) fn wallpaper_files(&self) -> impl FnOnce() -> Vec<PathBuf> + Send + 'static {
+    /// The files the colours and the glass are made from, read on the
+    /// worker: the picture being set, for every monitor; else what each
+    /// monitor shows.
+    pub(super) fn wallpaper_files(&self) -> impl FnOnce() -> WallFiles + Send + 'static {
         let setting = self.wall_setting.clone();
         let live = self.live_path().to_string();
-        move || setting.map_or_else(|| wallpaper::visible(&live), |path| vec![path])
+        move || match setting {
+            Some(path) => WallFiles {
+                main: vec![path],
+                others: Vec::new(),
+            },
+            None => WallFiles::seen(&live),
+        }
     }
 
     /// Whether the colours and the glass come from a picture of the screen:

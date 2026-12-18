@@ -11,6 +11,10 @@ use std::{
 
 use windows::{
     Win32::{
+        Foundation::{LPARAM, RECT},
+        Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
+        },
         System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree},
         UI::{
             Shell::{DesktopWallpaper, IDesktopWallpaper},
@@ -19,7 +23,7 @@ use windows::{
             },
         },
     },
-    core::{HSTRING, PCWSTR},
+    core::{BOOL, HSTRING, PCWSTR},
 };
 
 use crate::icons::IconImage;
@@ -203,6 +207,248 @@ fn engine_current(config: &serde_json::Value) -> Option<PathBuf> {
         .into_iter()
         .map(|name| folder.join(name))
         .find(|path| path.is_file())
+}
+
+/// A monitor as Windows' wallpaper settings and Wallpaper Engine name it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Monitor {
+    /// Its rectangle in virtual-screen pixels.
+    pub rect: RECT,
+    /// Its device path (`\\?\DISPLAY#…#{…}`), as `IDesktopWallpaper` names
+    /// it.
+    pub device: String,
+    /// Its GDI name (`\\.\DISPLAY1`).
+    pub gdi: String,
+}
+
+/// The monitors in Windows' wallpaper order, with their device paths and
+/// GDI names. Requires COM on the thread.
+#[must_use]
+pub fn monitors() -> Vec<Monitor> {
+    let gdi = gdi_names();
+    // SAFETY: Documented shell object and read-only calls; each returned
+    // string is freed once read.
+    unsafe {
+        let Ok(desktop) =
+            CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
+        else {
+            return Vec::new();
+        };
+        let count = desktop.GetMonitorDevicePathCount().unwrap_or(0);
+        (0..count)
+            .filter_map(|index| {
+                let id = desktop.GetMonitorDevicePathAt(index).ok()?;
+                let device = id.to_string().unwrap_or_default();
+                let rect = desktop.GetMonitorRECT(PCWSTR(id.0));
+                CoTaskMemFree(Some(id.0.cast()));
+                let rect = rect.ok()?;
+                let gdi = gdi
+                    .iter()
+                    .find(|(at, _)| *at == rect)
+                    .map(|(_, name)| name.clone())
+                    .unwrap_or_default();
+                Some(Monitor { rect, device, gdi })
+            })
+            .collect()
+    }
+}
+
+/// Each monitor's GDI name (`\\.\DISPLAY1`), by its rectangle.
+fn gdi_names() -> Vec<(RECT, String)> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the vector below, alive for the synchronous
+        // enumeration; the structure's size goes with it.
+        unsafe {
+            let names = &mut *(data.0 as *mut Vec<(RECT, String)>);
+            let mut info = MONITORINFOEXW::default();
+            info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+            if GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()).as_bool() {
+                let len = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                names.push((
+                    info.monitorInfo.rcMonitor,
+                    String::from_utf16_lossy(&info.szDevice[..len]),
+                ));
+            }
+        }
+        BOOL(1)
+    }
+    let mut names: Vec<(RECT, String)> = Vec::new();
+    // SAFETY: The callback only writes into `names`, which outlives the call.
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM((&raw mut names) as isize));
+    }
+    names
+}
+
+/// The picture Windows shows on each monitor, where it names a file that is
+/// still there (a picture per screen, or one for all of them). Requires COM
+/// on the thread.
+#[must_use]
+pub fn windows_per_monitor(monitors: &[Monitor]) -> Vec<(RECT, PathBuf)> {
+    // SAFETY: Documented shell object and read-only calls; each returned
+    // string is freed once read.
+    unsafe {
+        let Ok(desktop) =
+            CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL)
+        else {
+            return Vec::new();
+        };
+        monitors
+            .iter()
+            .filter_map(|monitor| {
+                let id = HSTRING::from(monitor.device.as_str());
+                let path = desktop.GetWallpaper(PCWSTR(id.as_ptr())).ok()?;
+                let file = if path.is_null() {
+                    None
+                } else {
+                    path.to_string().ok()
+                };
+                CoTaskMemFree(Some(path.0.cast()));
+                let file = PathBuf::from(file?);
+                (!file.as_os_str().is_empty() && file.is_file()).then_some((monitor.rect, file))
+            })
+            .collect()
+    }
+}
+
+/// Which of `monitors` a key of Wallpaper Engine's `selectedwallpapers`
+/// names. Its "Monitor identification" setting names monitors by device
+/// path (`//?/DISPLAY#…`), by position (`MonitorPositionL0T0`) or by GDI
+/// name (`//./DISPLAY1`); older versions by number (`Monitor0`), taken here
+/// in Windows' order.
+fn engine_monitor(key: &str, monitors: &[Monitor]) -> Option<usize> {
+    let same = |name: &str| {
+        !name.is_empty()
+            && key
+                .replace('/', "\\")
+                .eq_ignore_ascii_case(&name.replace('/', "\\"))
+    };
+    if let Some(found) = monitors
+        .iter()
+        .position(|monitor| same(&monitor.device) || same(&monitor.gdi))
+    {
+        return Some(found);
+    }
+    if let Some(place) = key.strip_prefix("MonitorPosition") {
+        let (left, top) = place.strip_prefix('L')?.split_once('T')?;
+        let (left, top) = (left.parse::<i32>().ok()?, top.parse::<i32>().ok()?);
+        return monitors
+            .iter()
+            .position(|monitor| monitor.rect.left == left && monitor.rect.top == top);
+    }
+    let index: usize = key.strip_prefix("Monitor")?.parse().ok()?;
+    (index < monitors.len()).then_some(index)
+}
+
+/// The file chosen in Wallpaper Engine's config for each of `monitors` it
+/// names, by the monitor's place in the list.
+fn engine_choices(config: &serde_json::Value, monitors: &[Monitor]) -> Vec<(usize, PathBuf)> {
+    let Some(selected) = engine_selected(config) else {
+        return Vec::new();
+    };
+    selected
+        .iter()
+        .filter_map(|(key, chosen)| {
+            let file = chosen
+                .get("file")?
+                .as_str()
+                .filter(|file| !file.is_empty())?;
+            Some((engine_monitor(key, monitors)?, PathBuf::from(file)))
+        })
+        .collect()
+}
+
+/// A picture of the wallpaper in `file` that can be decoded here: the file
+/// itself, or for a scene (`.pkg`) or a video, its project's preview, which
+/// is what Wallpaper Engine's browser shows for it.
+fn engine_picture(file: &Path) -> Option<PathBuf> {
+    if matches!(media(file), Some(Media::Image | Media::Gif)) && file.is_file() {
+        return Some(file.to_path_buf());
+    }
+    let folder = file.parent()?;
+    ["preview.jpg", "preview.png", "preview.gif", "preview.webp"]
+        .into_iter()
+        .map(|name| folder.join(name))
+        .find(|path| path.is_file())
+}
+
+/// Wallpaper Engine's wallpaper on each of `monitors` while it runs, as a
+/// picture that can be decoded here.
+#[must_use]
+pub fn engine_per_monitor(monitors: &[Monitor]) -> Vec<(RECT, PathBuf)> {
+    let Some(config) = engine_folder().and_then(|dir| {
+        read_limited(&dir.join("config.json"))
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    }) else {
+        return Vec::new();
+    };
+    engine_choices(&config, monitors)
+        .into_iter()
+        .filter_map(|(index, file)| Some((monitors.get(index)?.rect, engine_picture(&file)?)))
+        .collect()
+}
+
+/// What is chosen in Wallpaper Engine while it runs, every monitor's key
+/// and file in order: a new wallpaper on any monitor changes it. No COM.
+#[must_use]
+pub fn engine_selection() -> Vec<(String, String)> {
+    let Some(config) = engine_folder().and_then(|dir| {
+        read_limited(&dir.join("config.json"))
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    }) else {
+        return Vec::new();
+    };
+    let mut chosen: Vec<(String, String)> = engine_selected(&config)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.get("file")?.as_str()?.to_string())))
+        .collect();
+    chosen.sort();
+    chosen
+}
+
+/// The wallpaper files each of `monitors` shows, the likeliest first, as
+/// [`visible`] does for one: Wallpaper Engine's on that monitor, the
+/// animated one the shell plays (`live`, empty for none; on every monitor),
+/// Windows' own on that monitor, then Windows' current one. Requires COM on
+/// the thread.
+#[must_use]
+pub fn visible_on(monitors: &[Monitor], live: &str) -> Vec<(RECT, Vec<PathBuf>)> {
+    let mut by_engine = engine_per_monitor(monitors);
+    // A config whose monitors cannot be told apart: its one wallpaper on
+    // every monitor, as before.
+    if by_engine.is_empty()
+        && let Some(file) = engine()
+    {
+        by_engine = monitors
+            .iter()
+            .map(|monitor| (monitor.rect, file.clone()))
+            .collect();
+    }
+    let windows = windows_per_monitor(monitors);
+    let live = (!live.is_empty()).then(|| PathBuf::from(live));
+    let current = current();
+    let own = |list: &[(RECT, PathBuf)], rect: RECT| {
+        list.iter()
+            .find(|(at, _)| *at == rect)
+            .map(|(_, file)| file.clone())
+    };
+    monitors
+        .iter()
+        .map(|monitor| {
+            let files = [
+                own(&by_engine, monitor.rect),
+                live.clone(),
+                own(&windows, monitor.rect),
+                current.clone(),
+            ];
+            (monitor.rect, files.into_iter().flatten().collect())
+        })
+        .collect()
 }
 
 /// The path of Wallpaper Engine's running program, if it runs. Looked for
@@ -652,5 +898,86 @@ mod tests {
         })();
         let _ = std::fs::remove_dir_all(&dir);
         result
+    }
+
+    /// Two monitors side by side, the main one first, as Windows lists them.
+    fn two_monitors() -> Vec<Monitor> {
+        let rect = |left, right| RECT {
+            left,
+            top: 0,
+            right,
+            bottom: 1080,
+        };
+        vec![
+            Monitor {
+                rect: rect(0, 1920),
+                device: r"\\?\DISPLAY#GSM5A90#5&1fc1427d&6&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
+                    .into(),
+                gdi: r"\\.\DISPLAY1".into(),
+            },
+            Monitor {
+                rect: rect(1920, 3840),
+                device: r"\\?\DISPLAY#DELD0F4#5&1fc1427d&6&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
+                    .into(),
+                gdi: r"\\.\DISPLAY2".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn engine_keys_name_monitors_every_way_it_writes_them() {
+        let monitors = two_monitors();
+        // Device paths, written with forward slashes and in any case.
+        assert_eq!(
+            engine_monitor(
+                "//?/DISPLAY#DELD0F4#5&1fc1427d&6&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}",
+                &monitors
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            engine_monitor(
+                r"\\?\display#gsm5a90#5&1FC1427D&6&uid4352#{E6F07B5F-EE97-4A90-B076-33F57BF4EAA7}",
+                &monitors
+            ),
+            Some(0)
+        );
+        // Positions and GDI names.
+        assert_eq!(engine_monitor("MonitorPositionL1920T0", &monitors), Some(1));
+        assert_eq!(engine_monitor("MonitorPositionL0T0", &monitors), Some(0));
+        assert_eq!(engine_monitor("MonitorPositionL-1920T0", &monitors), None);
+        assert_eq!(engine_monitor("//./DISPLAY2", &monitors), Some(1));
+        // Older versions' numbers, in Windows' order.
+        assert_eq!(engine_monitor("Monitor0", &monitors), Some(0));
+        assert_eq!(engine_monitor("Monitor1", &monitors), Some(1));
+        assert_eq!(engine_monitor("Monitor2", &monitors), None);
+        // Anything else, and a monitor that is gone, name none.
+        assert_eq!(engine_monitor("", &monitors), None);
+        assert_eq!(engine_monitor("//?/DISPLAY#GONE", &monitors), None);
+        assert_eq!(engine_monitor("MonitorPositionLxT0", &monitors), None);
+    }
+
+    #[test]
+    fn each_monitor_gets_the_wallpaper_chosen_for_it() {
+        let config = serde_json::json!({ "someone": { "general": { "wallpaperconfig": {
+            "selectedwallpapers": {
+                "//?/DISPLAY#DELD0F4#5&1fc1427d&6&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}":
+                    { "file": "C:/we/right/scene.pkg" },
+                "//?/DISPLAY#GSM5A90#5&1fc1427d&6&UID4352#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}":
+                    { "file": "C:/we/left/clip.mp4" },
+                "//?/DISPLAY#UNPLUGGED": { "file": "C:/we/old/picture.png" },
+                "MonitorPositionL1920T0": { "file": "" }
+            } } } } });
+        let mut chosen = engine_choices(&config, &two_monitors());
+        chosen.sort();
+        assert_eq!(
+            chosen,
+            vec![
+                (0, PathBuf::from("C:/we/left/clip.mp4")),
+                (1, PathBuf::from("C:/we/right/scene.pkg")),
+            ]
+        );
+        // Without the list, nothing is known per monitor.
+        assert!(engine_choices(&serde_json::json!({ "someone": {} }), &two_monitors()).is_empty());
     }
 }

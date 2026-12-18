@@ -265,6 +265,9 @@ pub struct SystemState {
     /// What stands out in that wallpaper, for the depth clock, with the
     /// wallpaper's number; none when nothing does.
     pub subject: Option<(u32, Option<Arc<norbanner_shell::subject::Subject>>)>,
+    /// The other monitors' own wallpapers, where they differ from the main
+    /// monitor's (whose are `wallpaper` and `backdrop`, and the colours').
+    pub monitor_walls: Vec<MonitorWall>,
     /// The playing song's cover as a soft wash of colour, for the music
     /// widgets' backgrounds: the cover's identity and the wash.
     pub ambient: Option<(usize, Arc<IconImage>)>,
@@ -294,6 +297,63 @@ pub struct SystemState {
     pub notice: Option<crate::modules::notice::Notice>,
     /// How that update is going.
     pub update_status: crate::modules::update::UpdateStatus,
+}
+
+/// A monitor's own wallpaper, where it differs from the main monitor's:
+/// numbered apart from the main ones, so their images never share a key.
+pub struct MonitorWall {
+    pub monitor: isize,
+    /// At the monitor's size, for the desktop and the lens; `None` when
+    /// neither needs it.
+    pub wallpaper: Option<(u32, Arc<IconImage>)>,
+    /// Small and blurred, for the frosted glass.
+    pub backdrop: (u32, Arc<IconImage>),
+}
+
+impl SystemState {
+    fn own_wall(&self, monitor: isize) -> Option<&MonitorWall> {
+        self.monitor_walls
+            .iter()
+            .find(|wall| wall.monitor == monitor)
+    }
+
+    /// Whether `monitor` shows a wallpaper of its own, not the main one.
+    pub fn shows_own_wall(&self, monitor: isize) -> bool {
+        self.own_wall(monitor).is_some()
+    }
+
+    /// The wallpaper at full size on `monitor`: its own, or the main one.
+    pub fn wallpaper_on(&self, monitor: isize) -> &Option<(u32, Arc<IconImage>)> {
+        self.own_wall(monitor)
+            .map_or(&self.wallpaper, |wall| &wall.wallpaper)
+    }
+
+    /// The main wallpaper's predecessor fading out, on the monitors that
+    /// show the main wallpaper.
+    pub fn wallpaper_before_on(&self, monitor: isize) -> Option<&(u32, Arc<IconImage>, Instant)> {
+        if self.own_wall(monitor).is_some() {
+            return None;
+        }
+        self.wallpaper_before.as_ref()
+    }
+
+    /// The blurred wallpaper behind the frosted glass on `monitor`.
+    pub fn backdrop_on(&self, monitor: isize) -> Option<(u32, Arc<IconImage>)> {
+        self.own_wall(monitor)
+            .map_or_else(|| self.backdrop.clone(), |wall| Some(wall.backdrop.clone()))
+    }
+
+    /// What stands out in the wallpaper on `monitor`, for the depth clock:
+    /// it is only looked for in the main wallpaper.
+    pub fn subject_on(
+        &self,
+        monitor: isize,
+    ) -> Option<&(u32, Option<Arc<norbanner_shell::subject::Subject>>)> {
+        if self.own_wall(monitor).is_some() {
+            return None;
+        }
+        self.subject.as_ref()
+    }
 }
 
 #[derive(Default)]
@@ -534,5 +594,60 @@ mod tests {
         assert_eq!(view.installed(0x040A_0C0A), 0x080A_240A);
         assert_eq!(view.installed(0x0409_0409), 0x0409_0409);
         assert_eq!(view.installed(0x0407_0407), 0x0407_0407);
+    }
+
+    fn picture(side: u32) -> Arc<IconImage> {
+        Arc::new(IconImage {
+            width: side,
+            height: side,
+            bgra: vec![0; (side * side * 4) as usize],
+        })
+    }
+
+    #[test]
+    fn a_monitor_with_its_own_wallpaper_never_shows_the_main_one() {
+        let (main, other) = (100, 200);
+        let state = SystemState {
+            wallpaper: Some((3, picture(4))),
+            backdrop: Some((5, picture(2))),
+            wallpaper_before: Some((2, picture(4), Instant::now())),
+            subject: Some((3, None)),
+            monitor_walls: vec![MonitorWall {
+                monitor: other,
+                wallpaper: Some((0x8000_0001, picture(8))),
+                backdrop: (0x8000_0001, picture(1)),
+            }],
+            ..SystemState::default()
+        };
+        // The main monitor, and any monitor without its own, show the main
+        // wallpaper, its fade and its subject.
+        for monitor in [main, 300] {
+            assert_eq!(
+                state.wallpaper_on(monitor).as_ref().map(|(n, _)| *n),
+                Some(3)
+            );
+            assert_eq!(state.backdrop_on(monitor).map(|(n, _)| n), Some(5));
+            assert_eq!(
+                state.wallpaper_before_on(monitor).map(|(n, ..)| *n),
+                Some(2)
+            );
+            assert_eq!(state.subject_on(monitor).map(|(n, _)| *n), Some(3));
+            assert!(!state.shows_own_wall(monitor));
+        }
+        // The other one, only its own: no fade, no subject of another picture.
+        assert_eq!(
+            state
+                .wallpaper_on(other)
+                .as_ref()
+                .map(|(n, i)| (*n, i.width)),
+            Some((0x8000_0001, 8))
+        );
+        assert_eq!(
+            state.backdrop_on(other).map(|(n, i)| (n, i.width)),
+            Some((0x8000_0001, 1))
+        );
+        assert!(state.wallpaper_before_on(other).is_none());
+        assert!(state.subject_on(other).is_none());
+        assert!(state.shows_own_wall(other));
     }
 }

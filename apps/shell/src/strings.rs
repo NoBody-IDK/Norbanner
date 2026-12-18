@@ -1853,6 +1853,15 @@ const WORDS: &[(&str, [&str; 4])] = &[
         ],
     ),
     (
+        "depth_other_monitor",
+        [
+            "Only the main monitor's wallpaper is looked into: move the clock there.",
+            "Solo se mira el fondo del monitor principal: lleva el reloj allí.",
+            "Seul le fond de l'écran principal est analysé : placez-y l'horloge.",
+            "Só o fundo do monitor principal é analisado: leve o relógio para lá.",
+        ],
+    ),
+    (
         "depth_wait",
         [
             "Looking for the figure in your wallpaper…",

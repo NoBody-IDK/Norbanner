@@ -6,6 +6,16 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- **Each monitor keeps its own wallpaper**: with a different wallpaper on each monitor, in Wallpaper Engine or in Windows, Norbanner no longer mixes them up. The glass of the bar, the panels and the desktop widgets on each monitor shows that monitor's own picture; Norbanner's desktop paints each monitor's Windows wallpaper; and the colours come from the main monitor's wallpaper, not from whichever Wallpaper Engine lists first. Wallpaper Engine's monitors are recognised however its "Monitor identification" setting names them, and a new wallpaper on any monitor is noticed. The depth clock still reads only the main monitor's wallpaper.
+
+### Español
+
+- **Cada monitor conserva su propio fondo**: con un fondo distinto en cada monitor, en Wallpaper Engine o en Windows, Norbanner ya no los mezcla. El cristal de la barra, de los paneles y de los widgets del escritorio de cada monitor muestra el fondo de ese monitor; el escritorio de Norbanner pinta en cada monitor su fondo de Windows; y los colores salen del fondo del monitor principal, no del primero que liste Wallpaper Engine. Los monitores de Wallpaper Engine se reconocen sea cual sea la forma en que los nombre su ajuste «Monitor identification», y se nota un fondo nuevo en cualquier monitor. El reloj con profundidad sigue leyendo solo el fondo del monitor principal.
+
 ## [0.2.7]
 
 ### English

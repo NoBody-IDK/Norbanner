@@ -121,6 +121,9 @@ pub struct Ui<'a, 'g> {
     pub now: Instant,
     /// Layer colour for cards inside drawers.
     pub layer: Color,
+    /// The monitor being drawn on (as `screen::monitor_key`): the wallpaper
+    /// under its glass and widgets is that monitor's.
+    pub monitor: isize,
 }
 
 impl Ui<'_, '_> {

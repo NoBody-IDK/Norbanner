@@ -65,8 +65,9 @@ pub struct Gpu {
     pub dwrite: IDWriteFactory6,
     pub fonts: Fonts,
     blob: blob::Pipeline,
-    /// The sharp wallpaper for liquid glass, and its generation.
-    wallpaper: RefCell<Option<(u32, ID3D11ShaderResourceView)>>,
+    /// The sharp wallpapers for liquid glass, by number, the latest used
+    /// first: one for each monitor showing its own.
+    wallpaper: RefCell<Vec<(u32, ID3D11ShaderResourceView)>>,
     /// What the frame being drawn goes to, for lenses among Direct2D's.
     target: RefCell<Option<(ID3D11RenderTargetView, u32, u32)>>,
 }
@@ -139,7 +140,7 @@ impl Gpu {
                 dwrite,
                 fonts,
                 blob,
-                wallpaper: RefCell::new(None),
+                wallpaper: RefCell::new(Vec::new()),
                 target: RefCell::new(None),
             })
         }
@@ -300,17 +301,35 @@ impl Gpu {
         w: u32,
         h: u32,
     ) -> Option<Picture> {
+        /// Enough for the wallpapers of a few monitors at once.
+        const KEPT: usize = 4;
         let (generation, image) = wallpaper.as_ref()?;
         let mut cached = self.wallpaper.borrow_mut();
-        if cached.as_ref().is_none_or(|(made, _)| made != generation) {
-            let view = blob::mipped(&self.d3d, &self.ctx, image).ok()?;
-            *cached = Some((*generation, view));
-        }
-        let view = cached.as_ref()?.1.clone();
+        let view = match cached.iter().position(|(made, _)| made == generation) {
+            Some(at) => {
+                let entry = cached.remove(at);
+                let view = entry.1.clone();
+                cached.insert(0, entry);
+                view
+            }
+            None => {
+                let view = blob::mipped(&self.d3d, &self.ctx, image).ok()?;
+                cached.insert(0, (*generation, view.clone()));
+                cached.truncate(KEPT);
+                view
+            }
+        };
         Some(Picture {
             view,
             cover: blob::cover(image.width, image.height, w, h),
         })
+    }
+
+    /// Lets go of the lens's pictures of wallpapers no longer shown.
+    pub fn keep_wallpapers(&self, shown: &[u32]) {
+        self.wallpaper
+            .borrow_mut()
+            .retain(|(number, _)| shown.contains(number));
     }
 
     /// `image` as a picture covering a `w`×`h` target.
