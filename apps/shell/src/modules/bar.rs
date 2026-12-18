@@ -7,7 +7,7 @@
 //! digits; and a battery drawn as a capsule of liquid. Everything takes its
 //! colours from the Material You scheme.
 
-use std::time::Instant;
+use std::{borrow::Cow, time::Instant};
 
 use norbanner_core::{
     anim::{Anim, Curve},
@@ -21,7 +21,7 @@ use crate::{
     icons,
     layout::{self, Item, Justify},
     render::paint::TextStyle,
-    state::image_key,
+    state::{ActiveWindow, DesktopApp, SystemState, image_key},
     ui::Ui,
 };
 
@@ -32,7 +32,7 @@ pub struct BarState {
     selector: Anim,
     selector_shown: bool,
     /// The current workspace's app tiles last frame, for the windows panel.
-    pub app_tiles: Vec<(Rect, crate::state::DesktopApp)>,
+    pub app_tiles: Vec<(Rect, DesktopApp)>,
     /// The tray button last frame, for the background apps bubble.
     pub tray: Option<Rect>,
     /// The network icon last frame, for the Wi-Fi panel.
@@ -180,13 +180,14 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
         .filter(|e| e.enabled)
         .filter_map(|e| entry(&e.id))
         .collect();
+    let windows = Windows::on(ui, monitor);
 
     // Heights of fixed entries. The active window takes what its name
     // needs (up to what is left); spacers share the rest. Entries with
     // nothing to show take no room at all.
     let active_natural = {
         let style = TextStyle::new(t.font.normal).weight(600.0);
-        let (w, _) = ui.p.measure(&active_label(ui), style);
+        let (w, _) = ui.p.measure(&active_label(ui, windows.front), style);
         // A little slack: text laid out at exactly its width gets ellipsised.
         w + 6.0
     };
@@ -223,7 +224,7 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
                 Entry::Spacer | Entry::ActiveWindow => None,
                 Entry::Music => Some(music_len),
                 Entry::Logo => Some(inner),
-                Entry::Workspaces => Some(workspaces_height(ui, fit)),
+                Entry::Workspaces => Some(workspaces_height(ui, &windows, fit)),
                 Entry::Tray => Some(if fit.no_tray { 0.0 } else { inner * 0.6 }),
                 Entry::Weather => Some(weather_len),
                 Entry::Clock => Some(clock_height(ui, fit)),
@@ -380,9 +381,9 @@ pub fn draw(ui: &mut Ui, bar: Rect, state: &mut BarState, monitor: isize) {
         let rect = along.rect(slot, (cross, inner));
         match entry {
             Entry::Logo => logo(ui, rect),
-            Entry::Workspaces => workspaces(ui, rect, state, fit, along),
+            Entry::Workspaces => workspaces(ui, rect, state, (fit, along), &windows),
             Entry::Spacer => {}
-            Entry::ActiveWindow => active_window(ui, rect, along),
+            Entry::ActiveWindow => active_window(ui, rect, along, windows.front),
             Entry::Tray => {
                 state.tray = Some(rect);
                 tray(ui, rect);
@@ -675,11 +676,30 @@ fn logo(ui: &mut Ui, rect: Rect) {
     }
 }
 
+/// What one monitor's bar shows of the open windows: each desktop's apps
+/// and the window in front, all of them or, with
+/// `bar.workspaces.perMonitor`, those of this monitor.
+struct Windows<'s> {
+    apps: Cow<'s, [Vec<DesktopApp>]>,
+    front: Option<&'s ActiveWindow>,
+}
+
+impl<'s> Windows<'s> {
+    fn on(ui: &Ui<'s, '_>, monitor: isize) -> Self {
+        let state: &'s SystemState = ui.state;
+        let per_monitor = ui.config.bar.workspaces.per_monitor;
+        Self {
+            apps: state.apps_on(monitor, per_monitor),
+            front: state.front_on(monitor, per_monitor),
+        }
+    }
+}
+
 /// The workspaces holding windows, in order. A new one appears as soon as
 /// something opens on it.
-fn visible_desktops(ui: &Ui) -> Vec<usize> {
-    ui.state
-        .desktop_apps
+fn visible_desktops(windows: &Windows) -> Vec<usize> {
+    windows
+        .apps
         .iter()
         .enumerate()
         .filter(|(_, apps)| !apps.is_empty())
@@ -692,26 +712,26 @@ fn app_cell(t: &crate::tokens::Tokens) -> f32 {
     (t.bar_inner * 0.72).round()
 }
 
-fn apps_shown(ui: &Ui, index: usize, fit: Fit) -> usize {
+fn apps_shown(ui: &Ui, windows: &Windows, index: usize, fit: Fit) -> usize {
     if !ui.config.bar.workspaces.show_windows {
         return 0;
     }
-    ui.state
-        .desktop_apps
+    windows
+        .apps
         .get(index)
         .map_or(0, |apps| apps.len().min(fit.max_tiles))
 }
 
-fn item_height(ui: &Ui, index: usize, fit: Fit) -> f32 {
-    let apps = apps_shown(ui, index, fit) as f32;
+fn item_height(ui: &Ui, windows: &Windows, index: usize, fit: Fit) -> f32 {
+    let apps = apps_shown(ui, windows, index, fit) as f32;
     (apps * (app_cell(ui.t) + 2.0) - 2.0).max(0.0)
 }
 
-fn workspaces_height(ui: &Ui, fit: Fit) -> f32 {
+fn workspaces_height(ui: &Ui, windows: &Windows, fit: Fit) -> f32 {
     let t = ui.t;
-    let groups: Vec<f32> = visible_desktops(ui)
+    let groups: Vec<f32> = visible_desktops(windows)
         .iter()
-        .map(|&i| item_height(ui, i, fit))
+        .map(|&i| item_height(ui, windows, i, fit))
         .filter(|&h| h > 0.0)
         .collect();
     // The app folders and the + after the apps.
@@ -736,7 +756,13 @@ fn group_gap(t: &crate::tokens::Tokens) -> f32 {
     t.spacing.medium
 }
 
-fn workspaces(ui: &mut Ui, rect: Rect, state: &mut BarState, fit: Fit, along: Along) {
+fn workspaces(
+    ui: &mut Ui,
+    rect: Rect,
+    state: &mut BarState,
+    (fit, along): (Fit, Along),
+    windows: &Windows,
+) {
     let t = *ui.t;
     let pal = *ui.pal;
     let (a, b) = accents(ui);
@@ -749,17 +775,17 @@ fn workspaces(ui: &mut Ui, rect: Rect, state: &mut BarState, fit: Fit, along: Al
         ui.scroll(rect, Action::StepDesktop(0));
     }
     let current = ui.state.desktops.current;
-    let front = ui.state.active.as_ref().map(|w| w.hwnd);
+    let front = windows.front.map(|w| w.hwnd);
     let side = app_cell(&t);
     let (cx, cy) = rect.center();
     let start = along.span(rect).0;
 
     // Lay out each workspace's apps, a divider between workspaces.
-    let mut tiles: Vec<(usize, Rect, crate::state::DesktopApp)> = Vec::new();
+    let mut tiles: Vec<(usize, Rect, DesktopApp)> = Vec::new();
     let mut pos = start + t.padding.small;
     let mut first = true;
-    for i in visible_desktops(ui) {
-        let shown = apps_shown(ui, i, fit);
+    for i in visible_desktops(windows) {
+        let shown = apps_shown(ui, windows, i, fit);
         if shown == 0 {
             continue;
         }
@@ -777,7 +803,7 @@ fn workspaces(ui: &mut Ui, rect: Rect, state: &mut BarState, fit: Fit, along: Al
             pos += gap;
         }
         first = false;
-        let apps = ui.state.desktop_apps.get(i).cloned().unwrap_or_default();
+        let apps = windows.apps.get(i).cloned().unwrap_or_default();
         for app in apps.into_iter().take(shown) {
             let tile = match along {
                 Along::Vertical => Rect::new(cx - side / 2.0, pos, side, side),
@@ -1042,7 +1068,7 @@ fn folders(ui: &mut Ui, state: &mut BarState, tiles: &[(usize, Rect)], side: f32
 /// The active app's name ("Antigravity IDE"), not its window title. Until
 /// the name is known, the part of the title after the last " - ", which is
 /// where most apps put their own name.
-fn app_label(ui: &Ui, active: &crate::state::ActiveWindow) -> String {
+fn app_label(ui: &Ui, active: &ActiveWindow) -> String {
     ui.state.icons.name(&active.app_id).unwrap_or_else(|| {
         active
             .title
@@ -1054,23 +1080,20 @@ fn app_label(ui: &Ui, active: &crate::state::ActiveWindow) -> String {
     })
 }
 
-/// What the active-window entry reads: the active app's name, or the
+/// What the active-window entry reads: the app in front's name, or the
 /// project's name on the bare desktop, so the bar is never left empty there.
-fn active_label(ui: &Ui) -> String {
-    ui.state
-        .active
-        .as_ref()
-        .map_or_else(|| DESKTOP_LABEL.to_string(), |active| app_label(ui, active))
+fn active_label(ui: &Ui, front: Option<&ActiveWindow>) -> String {
+    front.map_or_else(|| DESKTOP_LABEL.to_string(), |active| app_label(ui, active))
 }
 
 const DESKTOP_LABEL: &str = "Norbanner";
 
-fn active_window(ui: &mut Ui, rect: Rect, along: Along) {
-    let active = ui.state.active.clone();
+fn active_window(ui: &mut Ui, rect: Rect, along: Along, front: Option<&ActiveWindow>) {
+    let active = front.cloned();
     let t = *ui.t;
     let (a, b) = accents(ui);
     // Just the app's name, reading along the bar in the accent gradient.
-    let label = active_label(ui);
+    let label = active_label(ui, front);
     let style = TextStyle::new(t.font.normal).weight(600.0);
     let (text_w, _) = ui.p.measure(&label, style);
     let shown = (text_w + 6.0).min(along.span(rect).1);

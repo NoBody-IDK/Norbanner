@@ -6,6 +6,16 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- **Each monitor's own apps, if you want**: a new setting, Settings → Bar → Workspaces → "Only this monitor's apps", makes each monitor's bar list only the apps with a window on that monitor and show the window last in front there. Pinned apps stay on every bar, a window moved to another monitor moves to that monitor's bar, and Win+1…9 follow the bar under the pointer. It is off by default: every bar keeps showing every app.
+
+### Español
+
+- **Las apps de cada monitor, si lo quieres**: un ajuste nuevo, Ajustes → Barra → Escritorios → «Solo las apps de este monitor», hace que la barra de cada monitor muestre solo las apps con una ventana en ese monitor y la última ventana que estuvo al frente allí. Las apps ancladas siguen en todas las barras, una ventana que pasas a otro monitor pasa a la barra de ese monitor y Win+1…9 siguen la barra que está bajo el puntero. Viene apagado: todas las barras siguen mostrando todas las apps.
+
 ## [0.2.7]
 
 ### English

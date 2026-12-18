@@ -34,7 +34,10 @@ use norbanner_theme::{Theme, Variant};
 use windows::{
     Win32::{
         Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-        Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
+        Graphics::Gdi::{
+            EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST,
+            MONITORINFO, MonitorFromWindow,
+        },
         System::{
             Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx},
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
@@ -55,12 +58,12 @@ use windows::{
                 CreateWindowExW, DefWindowProcW, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY,
                 EVENT_OBJECT_HIDE, EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW,
                 EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-                GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, KillTimer,
-                OBJID_WINDOW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-                SW_SHOWNORMAL, SetForegroundWindow, SetTimer, WINEVENT_OUTOFCONTEXT,
-                WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_COPYDATA, WM_DISPLAYCHANGE,
-                WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER,
-                WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
+                EVENT_SYSTEM_MOVESIZEEND, GetCursorPos, GetForegroundWindow,
+                GetWindowThreadProcessId, KillTimer, OBJID_WINDOW, PostQuitMessage, RegisterClassW,
+                RegisterWindowMessageW, SW_SHOWNORMAL, SetForegroundWindow, SetTimer,
+                WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_CLOSE, WM_COPYDATA,
+                WM_DISPLAYCHANGE, WM_ENDSESSION, WM_HOTKEY, WM_QUERYENDSESSION, WM_SETTINGCHANGE,
+                WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
             },
         },
     },
@@ -342,6 +345,7 @@ unsafe extern "system" fn win_event(
             events::push(Event::Service(WM_LANGUAGE));
         }
         EVENT_SYSTEM_FOREGROUND => events::push(Event::Foreground),
+        EVENT_SYSTEM_MOVESIZEEND => events::push(Event::WindowMoved),
         EVENT_OBJECT_NAMECHANGE => {
             // SAFETY: Read-only query.
             if unsafe { GetForegroundWindow() } == hwnd {
@@ -518,6 +522,15 @@ fn monitors() -> Vec<(isize, RECT, f32)> {
         );
     }
     list
+}
+
+/// The monitor `hwnd` is on, or the nearest one, as `screen::monitor_key`.
+/// A minimized window counts where it was before it was minimized.
+fn window_monitor(hwnd: isize) -> isize {
+    // SAFETY: Read-only query; any handle gets an answer.
+    screen::monitor_key(unsafe {
+        MonitorFromWindow(HWND(hwnd as *mut _), MONITOR_DEFAULTTONEAREST)
+    })
 }
 
 /// Gives `hwnd` the keyboard even though another app is in front: Windows
@@ -1469,6 +1482,7 @@ impl App {
     fn install_win_events(&mut self) {
         let ranges = [
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZEEND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
@@ -1986,6 +2000,18 @@ impl App {
         self.first_seen.retain(|id, _| alive_apps.contains(id));
         self.window_seen
             .retain(|hwnd, _| alive_windows.contains(hwnd));
+        self.state
+            .recent_active
+            .retain(|w| alive_windows.contains(&w.hwnd));
+        // Where each window is, for bars that list only their monitor's.
+        self.state.window_monitors = if self.config.bar.workspaces.per_monitor {
+            alive_windows
+                .iter()
+                .map(|&hwnd| (hwnd, window_monitor(hwnd)))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         // The taskbar's pins lead the current desktop, open or not, as on
         // Windows' taskbar; the other open apps follow.
         if let Some(list) = apps.get_mut(self.state.desktops.current) {
@@ -2195,14 +2221,40 @@ impl App {
             title: tracker::title(w.hwnd),
             app_id: w.app_id,
         });
-        if let Some(active) = &self.state.active {
+        if let Some(active) = self.state.active.clone() {
             let _ = self.state.icons.get(&active.app_id);
+            if self.config.bar.workspaces.per_monitor {
+                self.state
+                    .window_monitors
+                    .insert(active.hwnd, window_monitor(active.hwnd));
+            }
+            self.state.remember_active(&active);
         }
         for screen in &mut self.screens {
             let fullscreen = tracker::foreground_is_fullscreen(screen.rect);
             screen.set_fullscreen(fullscreen, self.config.appearance.anim(), Instant::now());
         }
         self.mark_all_dirty();
+    }
+
+    /// Bars listing only their monitor's apps: a window now on another
+    /// monitor (dragged there, sent with Win+Shift+arrow, or moved by its
+    /// app) moves to that monitor's bar.
+    fn check_window_monitors(&mut self) {
+        if !self.config.bar.workspaces.per_monitor {
+            return;
+        }
+        let mut moved = false;
+        for (&hwnd, monitor) in &mut self.state.window_monitors {
+            let now = window_monitor(hwnd);
+            if *monitor != now {
+                *monitor = now;
+                moved = true;
+            }
+        }
+        if moved {
+            self.mark_all_dirty();
+        }
     }
 
     fn reload_config(&mut self) {
@@ -2248,7 +2300,12 @@ impl App {
             )
         };
         let wallpaper_changed = wallpaper(&config) != wallpaper(&self.config);
+        let per_monitor_changed =
+            config.bar.workspaces.per_monitor != self.config.bar.workspaces.per_monitor;
         self.config = config;
+        if per_monitor_changed {
+            self.refresh_desktops();
+        }
         if desktop_changed {
             self.desk_note = None;
             self.sync_desks();
@@ -5081,9 +5138,14 @@ impl App {
     /// put away when it has only one. `new`: another window of it.
     fn app_key(&mut self, index: usize, new: bool) {
         let desktop = self.state.desktops.current;
+        // As the bar under the pointer lists them (maybe only its monitor's).
+        let monitor = self
+            .pointer_screen()
+            .and_then(|i| self.screens.get(i))
+            .map_or(0, |screen| screen.monitor);
         let Some(app) = self
             .state
-            .desktop_apps
+            .apps_on(monitor, self.config.bar.workspaces.per_monitor)
             .get(desktop)
             .and_then(|apps| apps.get(index))
             .cloned()
@@ -5737,6 +5799,8 @@ impl App {
             }
             Event::Timer(TIMER_SECOND) => {
                 self.second();
+                // Windows moved to another monitor by keys or by their app.
+                self.check_window_monitors();
                 // Wallpaper Engine starting or closing, while Norbanner runs:
                 // a look at the process list every few seconds (cheap).
                 if self.engine_checked.elapsed() >= ENGINE_CHECK {
@@ -5902,6 +5966,7 @@ impl App {
                     desk.check_covered();
                 }
             }
+            Event::WindowMoved => self.check_window_monitors(),
             Event::WindowsChanged => {
                 // Bursts of window events: refresh once they settle.
                 // SAFETY: Timer on our own window.

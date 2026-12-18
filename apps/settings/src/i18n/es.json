@@ -88,6 +88,8 @@
   },
   "workspaces": "Escritorios",
   "workspacesShowWindows": "Mostrar iconos de apps",
+  "workspacesPerMonitor": "Solo las apps de este monitor",
+  "workspacesPerMonitorHint": "Con varios monitores, cada barra muestra las apps con una ventana en su monitor y la última ventana que estuvo al frente allí. Las apps ancladas salen en todas las barras.",
   "clock": "Reloj",
   "clockIcon": "Icono de calendario",
   "clockDate": "Mostrar la fecha",

@@ -88,6 +88,8 @@
   },
   "workspaces": "桌面",
   "workspacesShowWindows": "显示应用图标",
+  "workspacesPerMonitor": "仅显示此显示器的应用",
+  "workspacesPerMonitorHint": "使用多个显示器时，每个任务栏只列出在其显示器上有窗口的应用，以及该显示器上最近在前台的窗口。固定的应用会显示在所有任务栏上。",
   "clock": "时钟",
   "clockIcon": "日历图标",
   "clockDate": "显示日期",
