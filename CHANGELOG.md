@@ -6,6 +6,18 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- **Wallpaper Engine keeps playing after a display change**: after changing the resolution, the main monitor or the arrangement of the monitors, Norbanner covered the main monitor exactly again. Windows then reported a full-screen app, and Wallpaper Engine paused. The main monitor now stays one pixel short, as it does at start.
+- **Each monitor follows its own scale**: changing a monitor's scale in Windows' display settings now resizes Norbanner on that monitor right away, without waiting for another display change.
+
+### Español
+
+- **Wallpaper Engine sigue en marcha tras un cambio de pantalla**: después de cambiar la resolución, el monitor principal o la disposición de los monitores, Norbanner volvía a cubrir el monitor principal entero. Windows informaba entonces de una app a pantalla completa y Wallpaper Engine se pausaba. Ahora el monitor principal sigue un píxel más corto, como al arrancar.
+- **Cada monitor sigue su propia escala**: cambiar la escala de un monitor en la configuración de pantalla de Windows reajusta Norbanner en ese monitor al instante, sin esperar a otro cambio de pantalla.
+
 ## [0.2.7]
 
 ### English

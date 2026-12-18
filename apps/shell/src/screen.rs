@@ -31,11 +31,11 @@ use windows::{
                 GWL_EXSTYLE, GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, LWA_ALPHA, LoadCursorW,
                 MA_NOACTIVATE, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
                 SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-                WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
-                WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-                WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-                WS_POPUP,
+                WA_INACTIVE, WM_ACTIVATE, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN,
+                WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+                WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WNDCLASSW, WS_EX_LAYERED,
+                WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
     },
@@ -171,9 +171,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Alt+F4 on a focused drawer must not close the shell.
         WM_CLOSE => LRESULT(0),
+        // The monitor's scale changed (Settings > Display > Scale). Its size
+        // in pixels stays, and WM_DISPLAYCHANGE is not guaranteed to follow:
+        // the screens and desktops are measured again (the desktop layers
+        // share this class), instead of Windows' suggested rectangle, which
+        // would keep the window's logical size rather than the monitor's.
+        WM_DPICHANGED => {
+            events::push(Event::DisplayChange);
+            LRESULT(0)
+        }
         // SAFETY: Default handling for everything else.
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// The size of the window covering a monitor: the whole monitor, but one
+/// pixel short on the right edge of the primary monitor (the one at the
+/// virtual screen's origin). A window covering it exactly makes Windows
+/// report a full-screen app (SHQueryUserNotificationState), and wallpaper
+/// programs such as Wallpaper Engine pause themselves for that; measured,
+/// only the primary monitor decides it. The screen's `rect` itself stays
+/// the monitor's for everything that maps coordinates or reserves space.
+fn window_size(rect: RECT) -> (i32, i32) {
+    let primary = rect.left == 0 && rect.top == 0;
+    (
+        rect.right - rect.left - i32::from(primary),
+        rect.bottom - rect.top,
+    )
 }
 
 pub fn register_class() -> Result<()> {
@@ -405,16 +429,7 @@ impl Screen {
     }
 
     pub fn new(gpu: &Gpu, monitor: isize, rect: RECT, scale: f32) -> Result<Self> {
-        // One pixel short on the right edge of the primary monitor only
-        // (the one at the virtual screen's origin). A window covering it
-        // exactly makes Windows report a full-screen app
-        // (SHQueryUserNotificationState), and wallpaper programs such as
-        // Wallpaper Engine pause themselves for that; measured, only the
-        // primary monitor decides it. `rect` itself stays the monitor's for
-        // everything that maps coordinates or reserves space.
-        let primary = rect.left == 0 && rect.top == 0;
-        let width = rect.right - rect.left - i32::from(primary);
-        let height = rect.bottom - rect.top;
+        let (width, height) = window_size(rect);
         // SAFETY: Creates a top-level popup of our registered class; the
         // handle is destroyed in Drop.
         let hwnd = unsafe {
@@ -512,11 +527,13 @@ impl Screen {
         self.hwnd.0 as isize
     }
 
-    /// Moves to a new monitor rectangle and scale.
+    /// Moves to a new monitor rectangle and scale, keeping the size rule of
+    /// [`window_size`]: a monitor that became the primary one, or the
+    /// primary one at another resolution, must not end up covered exactly.
     pub fn relocate(&mut self, gpu: &Gpu, rect: RECT, scale: f32) -> Result<()> {
         self.rect = rect;
         self.scale = scale;
-        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        let (w, h) = window_size(rect);
         // SAFETY: Moves our own window.
         unsafe {
             SetWindowPos(
@@ -1690,5 +1707,23 @@ mod tests {
         assert_eq!(hug_range(0.0, 100.0, 98.0, 20.0, 10.0), 90.0);
         // A bubble bigger than the axis is centred.
         assert_eq!(hug_range(0.0, 100.0, 50.0, 200.0, 10.0), 50.0);
+    }
+
+    #[test]
+    fn only_the_primary_monitor_is_left_a_pixel_short() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // The primary monitor is the one at the virtual screen's origin,
+        // whatever its resolution.
+        assert_eq!(window_size(rect(0, 0, 1920, 1080)), (1919, 1080));
+        assert_eq!(window_size(rect(0, 0, 2560, 1440)), (2559, 1440));
+        // Any other monitor, on either side, is covered whole.
+        assert_eq!(window_size(rect(1920, 0, 3840, 1080)), (1920, 1080));
+        assert_eq!(window_size(rect(-2560, -360, 0, 1080)), (2560, 1440));
+        assert_eq!(window_size(rect(0, 1080, 1920, 2160)), (1920, 1080));
     }
 }
