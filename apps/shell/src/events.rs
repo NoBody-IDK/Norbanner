@@ -96,7 +96,13 @@ pub fn push(event: Event) {
         {
             q.pop_back();
         }
-        if matches!(event, Event::WindowsChanged | Event::Foreground) && q.contains(&event) {
+        // These make the loop read everything again: one queued is enough
+        // (a scale change, for one, reaches every window on that monitor).
+        if matches!(
+            event,
+            Event::WindowsChanged | Event::Foreground | Event::DisplayChange
+        ) && q.contains(&event)
+        {
             return;
         }
         q.push_back(event);
@@ -105,4 +111,23 @@ pub fn push(event: Event) {
 
 pub fn pop() -> Option<Event> {
     QUEUE.with(|q| q.borrow_mut().pop_front())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queued_display_change_absorbs_the_next_ones() {
+        push(Event::DisplayChange);
+        push(Event::Timer(1));
+        push(Event::DisplayChange);
+        assert_eq!(pop(), Some(Event::DisplayChange));
+        assert_eq!(pop(), Some(Event::Timer(1)));
+        assert_eq!(pop(), None);
+        // Once handled, the next one queues again.
+        push(Event::DisplayChange);
+        assert_eq!(pop(), Some(Event::DisplayChange));
+        assert_eq!(pop(), None);
+    }
 }
