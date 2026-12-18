@@ -6,6 +6,20 @@ copies the section of the version being published into the GitHub release.
 Cada versión lista sus cambios en inglés y en español. El flujo de publicación
 copia la sección de la versión que se publica a la release de GitHub.
 
+## [Unreleased]
+
+### English
+
+- **The workspaces stay in the middle of the bar**: whatever sits between the bar's two spacers (the workspaces, or the app's name) is now centred on the whole bar, not on the gap the groups at its ends leave. It no longer drifts as the window's name or the music change, and it only moves aside when a group at an end needs the room.
+- **Evenly spaced status icons**: the status icons are spread with the same space between each two and the same padding at both ends of their pill; the last one no longer leaves a gap after it.
+- **A tidier clock on a top or bottom bar**: the clock is exactly as wide as the hour and minutes it shows, centred in its pill, and keeps its width as the time changes, so the items beside it stay still. The window's name is centred in its own room.
+
+### Español
+
+- **Los espacios de trabajo se quedan en el centro de la barra**: lo que va entre los dos espaciadores de la barra (los espacios de trabajo, o el nombre de la app) se centra ahora en toda la barra, no en el hueco que dejan los grupos de los extremos. Ya no se desplaza cuando cambian el nombre de la ventana o la música, y solo se aparta si un grupo de un extremo necesita el sitio.
+- **Iconos de estado bien repartidos**: los iconos de estado se reparten con el mismo espacio entre cada dos y el mismo margen en ambos extremos de su píldora; el último ya no deja un hueco detrás.
+- **Un reloj más limpio en la barra de arriba o de abajo**: el reloj mide justo lo que ocupan la hora y los minutos, va centrado en su píldora y mantiene su ancho cuando cambia la hora, así que lo que tiene al lado no se mueve. El nombre de la ventana queda centrado en su hueco.
+
 ## [0.2.7]
 
 ### English
