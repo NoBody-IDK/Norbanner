@@ -882,6 +882,10 @@ export function App() {
           <Stepper label={t.workspacesApps} min={1} max={20} value={config.bar.workspaces.maxWindowIcons}
             onChange={(maxWindowIcons) => change({ bar: { workspaces: { maxWindowIcons } } })} />
         </SubRow>
+        <Row label={t.workspacesPerMonitor} hint={t.workspacesPerMonitorHint}>
+          <Toggle label={t.workspacesPerMonitor} checked={config.bar.workspaces.perMonitor}
+            onChange={(perMonitor) => change({ bar: { workspaces: { perMonitor } } })} />
+        </Row>
       </Card>
       <Card id="bar-clock" title={t.clock}>
         <Row label={t.clockIcon}>

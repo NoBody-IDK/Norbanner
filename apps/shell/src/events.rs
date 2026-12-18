@@ -78,6 +78,8 @@ pub enum Event {
     /// Files were let go on the dashboard.
     FilesDropped(Vec<std::path::PathBuf>),
     WindowsChanged,
+    /// A window was moved or sized by hand.
+    WindowMoved,
     TaskbarCreated,
     Quit,
 }

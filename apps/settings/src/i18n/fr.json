@@ -88,6 +88,8 @@
   },
   "workspaces": "Bureaux",
   "workspacesShowWindows": "Afficher les icônes des apps",
+  "workspacesPerMonitor": "Seulement les applis de cet écran",
+  "workspacesPerMonitorHint": "Avec plusieurs écrans, chaque barre montre les applis qui ont une fenêtre sur son écran et la dernière fenêtre au premier plan sur celui-ci. Les applis épinglées sont sur toutes les barres.",
   "clock": "Horloge",
   "clockIcon": "Icône de calendrier",
   "clockDate": "Afficher la date",

@@ -2,6 +2,7 @@
 //! refreshed when they report a change. Drawing only reads this.
 
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
@@ -220,6 +221,12 @@ pub struct SystemState {
     pub desktops: Desktops,
     /// App ids of the windows on each desktop, in `desktops.list` order.
     pub desktop_apps: Vec<Vec<DesktopApp>>,
+    /// The monitor each listed window is on (as `screen::monitor_key`), for
+    /// bars that list only their own monitor's apps.
+    pub window_monitors: HashMap<isize, isize>,
+    /// The windows lately in front, the latest first and each once: each
+    /// monitor's bar can show the last one in front on it.
+    pub recent_active: Vec<ActiveWindow>,
     /// The Windows key is held: the bar's apps show their numbers.
     pub app_numbers: bool,
     pub active: Option<ActiveWindow>,
@@ -294,6 +301,65 @@ pub struct SystemState {
     pub notice: Option<crate::modules::notice::Notice>,
     /// How that update is going.
     pub update_status: crate::modules::update::UpdateStatus,
+}
+
+impl SystemState {
+    /// Whether `hwnd` is on `monitor`. A window not measured yet counts as
+    /// on every monitor, so no bar loses it in the meantime.
+    fn on_monitor(&self, hwnd: isize, monitor: isize) -> bool {
+        self.window_monitors
+            .get(&hwnd)
+            .is_none_or(|&m| m == monitor)
+    }
+
+    /// The apps the bar on `monitor` lists, desktop by desktop: all of them,
+    /// or with `per_monitor` only those with a window on that monitor, with
+    /// just those windows. Apps with no window (pins) show on every bar.
+    pub fn apps_on(&self, monitor: isize, per_monitor: bool) -> Cow<'_, [Vec<DesktopApp>]> {
+        if !per_monitor {
+            return Cow::Borrowed(&self.desktop_apps);
+        }
+        let on_monitor = |apps: &Vec<DesktopApp>| -> Vec<DesktopApp> {
+            apps.iter()
+                .filter_map(|app| {
+                    if app.windows.is_empty() {
+                        return Some(app.clone());
+                    }
+                    let windows: Vec<isize> = app
+                        .windows
+                        .iter()
+                        .copied()
+                        .filter(|&hwnd| self.on_monitor(hwnd, monitor))
+                        .collect();
+                    (!windows.is_empty()).then(|| DesktopApp {
+                        app_id: app.app_id.clone(),
+                        windows,
+                    })
+                })
+                .collect()
+        };
+        Cow::Owned(self.desktop_apps.iter().map(on_monitor).collect())
+    }
+
+    /// The window the bar on `monitor` shows as in front: the one in front,
+    /// or with `per_monitor` the last one in front on that monitor.
+    pub fn front_on(&self, monitor: isize, per_monitor: bool) -> Option<&ActiveWindow> {
+        if !per_monitor {
+            return self.active.as_ref();
+        }
+        self.recent_active
+            .iter()
+            .find(|w| self.window_monitors.get(&w.hwnd) == Some(&monitor))
+    }
+
+    /// Notes `active` as the window now in front: first of the recent ones,
+    /// of which enough are kept to cover a few monitors.
+    pub fn remember_active(&mut self, active: &ActiveWindow) {
+        const KEPT: usize = 32;
+        self.recent_active.retain(|w| w.hwnd != active.hwnd);
+        self.recent_active.insert(0, active.clone());
+        self.recent_active.truncate(KEPT);
+    }
 }
 
 #[derive(Default)]
@@ -534,5 +600,80 @@ mod tests {
         assert_eq!(view.installed(0x040A_0C0A), 0x080A_240A);
         assert_eq!(view.installed(0x0409_0409), 0x0409_0409);
         assert_eq!(view.installed(0x0407_0407), 0x0407_0407);
+    }
+
+    fn app(id: &str, windows: &[isize]) -> DesktopApp {
+        DesktopApp {
+            app_id: id.into(),
+            windows: windows.to_vec(),
+        }
+    }
+
+    fn window(hwnd: isize) -> ActiveWindow {
+        ActiveWindow {
+            hwnd,
+            title: format!("window {hwnd}"),
+            app_id: format!("app {hwnd}"),
+        }
+    }
+
+    #[test]
+    fn each_monitor_lists_its_own_windows() {
+        let (left, right) = (100, 200);
+        let mut state = SystemState {
+            desktop_apps: vec![
+                vec![
+                    app("pinned", &[]),
+                    app("browser", &[1, 2]),
+                    app("editor", &[3]),
+                ],
+                vec![app("player", &[4])],
+            ],
+            window_monitors: HashMap::from([(1, left), (2, right), (3, left), (4, right)]),
+            ..SystemState::default()
+        };
+        // Off: every bar lists everything, untouched.
+        assert_eq!(*state.apps_on(right, false), state.desktop_apps[..]);
+        // On: only this monitor's windows; pins stay on every bar.
+        let on_left = state.apps_on(left, true);
+        assert_eq!(
+            on_left[0],
+            vec![
+                app("pinned", &[]),
+                app("browser", &[1]),
+                app("editor", &[3])
+            ]
+        );
+        assert!(on_left[1].is_empty());
+        let on_right = state.apps_on(right, true);
+        assert_eq!(on_right[0], vec![app("pinned", &[]), app("browser", &[2])]);
+        assert_eq!(on_right[1], vec![app("player", &[4])]);
+        // A window not measured yet shows everywhere rather than nowhere.
+        state.desktop_apps[1].push(app("new", &[5]));
+        assert_eq!(state.apps_on(left, true)[1], vec![app("new", &[5])]);
+    }
+
+    #[test]
+    fn each_monitor_shows_its_last_window_in_front() {
+        let (left, right) = (100, 200);
+        let mut state = SystemState {
+            window_monitors: HashMap::from([(1, left), (2, right), (3, left)]),
+            ..SystemState::default()
+        };
+        for hwnd in [2, 1, 3] {
+            state.remember_active(&window(hwnd));
+            state.active = Some(window(hwnd));
+        }
+        // Off: the window in front, on every bar.
+        assert_eq!(state.front_on(right, false).map(|w| w.hwnd), Some(3));
+        // On: the last one in front on each monitor.
+        assert_eq!(state.front_on(left, true).map(|w| w.hwnd), Some(3));
+        assert_eq!(state.front_on(right, true).map(|w| w.hwnd), Some(2));
+        assert_eq!(state.front_on(300, true), None);
+        // Coming to the front again moves a window first, once.
+        state.remember_active(&window(1));
+        let order: Vec<isize> = state.recent_active.iter().map(|w| w.hwnd).collect();
+        assert_eq!(order, vec![1, 3, 2]);
+        assert_eq!(state.front_on(left, true).map(|w| w.hwnd), Some(1));
     }
 }

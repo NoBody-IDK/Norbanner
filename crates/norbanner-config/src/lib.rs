@@ -261,6 +261,11 @@ section!(Workspaces {
     active_indicator: bool = true,
     show_windows: bool = true,
     max_window_icons: u32 = 10,
+    /// With several monitors, each monitor's bar lists only the apps with
+    /// a window on that monitor (pinned apps with no window stay on every
+    /// bar) and shows the window last in front there. Off: every bar shows
+    /// every app and the window in front, wherever they are.
+    per_monitor: bool = false,
 });
 
 section!(BarClock {
@@ -1308,6 +1313,19 @@ mod tests {
         assert_eq!(config.bar.entries.len(), 11);
         assert_eq!(config.dashboard.sections.len(), 5);
         assert!(!config.dashboard.sections.iter().any(|id| id == "terminal"));
+        Ok(())
+    }
+
+    #[test]
+    fn bars_list_every_monitors_apps_until_asked_otherwise() -> Result<(), serde_json::Error> {
+        // Files from before the option keep the bars as they were.
+        let old: Config = serde_json::from_str(r#"{"bar":{"workspaces":{"showWindows":true}}}"#)?;
+        assert!(!old.bar.workspaces.per_monitor);
+        assert!(!Config::default().bar.workspaces.per_monitor);
+        let on: Config = serde_json::from_str(r#"{"bar":{"workspaces":{"perMonitor":true}}}"#)?;
+        assert!(on.bar.workspaces.per_monitor);
+        assert_eq!(on.bar.workspaces.max_window_icons, 10);
+        assert!(serde_json::to_string(&on)?.contains(r#""perMonitor":true"#));
         Ok(())
     }
 

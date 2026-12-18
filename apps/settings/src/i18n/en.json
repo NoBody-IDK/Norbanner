@@ -88,6 +88,8 @@
   },
   "workspaces": "Workspaces",
   "workspacesShowWindows": "Show app icons",
+  "workspacesPerMonitor": "Only this monitor's apps",
+  "workspacesPerMonitorHint": "With several monitors, each bar lists the apps with a window on its monitor and the window last in front there. Pinned apps show on every bar.",
   "clock": "Clock",
   "clockIcon": "Calendar icon",
   "clockDate": "Show the date",
