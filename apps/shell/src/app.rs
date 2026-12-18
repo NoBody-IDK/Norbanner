@@ -173,6 +173,15 @@ const LYRICS_LEAD: Duration = Duration::from_millis(80);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static CONFIG_CHANGED: AtomicU32 = AtomicU32::new(0);
 
+/// A monitor's own wallpaper, read on the worker.
+struct OwnWall {
+    monitor: isize,
+    /// At the monitor's size, when the desktop or the lens needs it.
+    sharp: Option<IconImage>,
+    /// Small and blurred, for the frosted glass.
+    blurred: IconImage,
+}
+
 /// Results from background workers.
 enum Work {
     Theme(u64, u32),
@@ -214,6 +223,8 @@ enum Work {
     Pinned(norbanner_shell::pins::Pin),
     /// The wallpaper at the screens' size, for the desktop.
     Wallpaper(u64, norbanner_shell::icons::IconImage),
+    /// The other monitors' own wallpapers (all of them each time).
+    MonitorWalls(u64, Vec<OwnWall>),
     /// The subject of the wallpaper with that number, if it has one.
     Subject(u32, Option<norbanner_shell::subject::Subject>),
     /// Claude Code's tokens, for the Claude widget.
@@ -555,6 +566,21 @@ fn wallpaper_stamp() -> Option<(PathBuf, Option<std::time::SystemTime>)> {
     let path = norbanner_shell::wallpaper::current()?;
     let written = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     Some((path, written))
+}
+
+/// The side a wallpaper is read at for a monitor: its longer one, at least
+/// 640 pixels.
+fn picture_side(rect: RECT) -> u32 {
+    (rect.right - rect.left)
+        .max(rect.bottom - rect.top)
+        .max(640) as u32
+}
+
+/// The small picture blurred, for the frosted glass.
+fn frosted(mut image: IconImage) -> IconImage {
+    let radius = (image.width.max(image.height) / 30).max(2) as usize;
+    crate::backdrop::blur(&mut image, radius);
+    image
 }
 
 fn wallpaper_result_is_current(current: u64, received: u64) -> bool {
@@ -1131,9 +1157,11 @@ pub struct App {
     /// Wallpaper Engine's folder, while it runs: its wallpaper decides the
     /// colours, and it changes without Windows' wallpaper changing.
     engine_watch: Option<FileWatch>,
-    /// The wallpaper Wallpaper Engine showed when the colours were last
-    /// made.
-    engine_wallpaper: Option<PathBuf>,
+    /// What Wallpaper Engine had chosen on every monitor when the colours
+    /// were last made.
+    engine_wallpaper: Vec<(String, String)>,
+    /// Counts the numbers given to the other monitors' own wallpapers.
+    wall_number: u32,
     /// When Wallpaper Engine's running was last looked at.
     engine_checked: Instant,
     captured_at: Instant,
@@ -1358,7 +1386,8 @@ impl App {
                 WM_WALLPAPER,
             ),
             engine_watch: None,
-            engine_wallpaper: None,
+            engine_wallpaper: Vec::new(),
+            wall_number: 0,
             engine_checked: Instant::now(),
             captured_at: Instant::now(),
             spectrum: None,
@@ -1647,12 +1676,12 @@ impl App {
             return;
         }
         let stamp = wallpaper_stamp();
-        // Wallpaper Engine's choice too: it rewrites its settings file for
-        // many reasons, and only a new wallpaper there counts.
+        // Wallpaper Engine's choice too, on any monitor: it rewrites its
+        // settings file for many reasons, and only a new wallpaper counts.
         let engine = if self.state.engine {
-            norbanner_shell::wallpaper::engine()
+            norbanner_shell::wallpaper::engine_selection()
         } else {
-            None
+            Vec::new()
         };
         let engine_same = engine == self.engine_wallpaper;
         if stamp == self.wallpaper_stamp && engine_same && !force {
@@ -1684,21 +1713,23 @@ impl App {
         let full_side = needed.then(|| {
             self.screens
                 .iter()
-                .map(|s| (s.rect.right - s.rect.left).max(s.rect.bottom - s.rect.top))
+                .map(|s| picture_side(s.rect))
                 .max()
                 .unwrap_or(1920)
-                .max(640) as u32
         });
         // The screen itself is the source when the desktop does not paint
         // the wallpaper: a wallpaper program draws its own picture, and a
         // preview can look nothing like it.
         let from_screen = self.samples_screen();
-        let rect = self
-            .screens
+        // The main monitor (at the virtual screen's origin) gives the
+        // colours; every other one, its own glass where its picture differs.
+        let screens: Vec<(isize, RECT)> =
+            self.screens.iter().map(|s| (s.monitor, s.rect)).collect();
+        let rect = screens
             .iter()
-            .find(|s| s.rect.left == 0 && s.rect.top == 0)
-            .or(self.screens.first())
-            .map_or(windows::Win32::Foundation::RECT::default(), |s| s.rect);
+            .find(|(_, r)| r.left == 0 && r.top == 0)
+            .or(screens.first())
+            .map_or(RECT::default(), |(_, r)| *r);
         // Our own layers, out of the way while the screen is captured.
         let files = self.wallpaper_files();
         let layers: Vec<isize> = if from_screen {
@@ -1712,49 +1743,88 @@ impl App {
                 // SAFETY: COM for this worker thread only.
                 let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
                 use norbanner_shell::wallpaper;
-                let sharp = if from_screen {
+                let others: Vec<(isize, RECT)> =
+                    screens.into_iter().filter(|(_, r)| *r != rect).collect();
+                let (sharp, own) = if from_screen {
                     // A game in front is not what is behind the card: keep
-                    // the last picture instead of photographing it.
+                    // the last pictures instead of photographing it.
                     if full_screen_app() {
                         return;
                     }
                     let layers = HiddenLayers::hide(layers);
                     std::thread::sleep(Duration::from_millis(120));
-                    // The capture is of this rect: scale it to its own
-                    // size, not the largest monitor's.
-                    let side = (rect.right - rect.left)
-                        .max(rect.bottom - rect.top)
-                        .max(640) as u32;
-                    let captured = wallpaper::capture(rect, side);
+                    // Each capture is of its own monitor, scaled to its
+                    // own size, not the largest monitor's.
+                    let main = wallpaper::capture(rect, picture_side(rect));
+                    let own: Vec<(isize, Option<IconImage>)> = others
+                        .iter()
+                        .map(|&(monitor, r)| (monitor, wallpaper::capture(r, picture_side(r))))
+                        .collect();
                     drop(layers);
-                    captured
+                    (main, own)
                 } else {
-                    // A file that cannot be read (a scene of Wallpaper
-                    // Engine's, a damaged one) leaves its place to the next.
-                    files().iter().find_map(|path| match full_side {
+                    let files = files();
+                    let read = |path: &PathBuf, side: Option<u32>| match side {
                         Some(side) => wallpaper::full(path, side),
                         None => wallpaper::thumbnail(path, 360),
-                    })
+                    };
+                    // A file that cannot be read (a scene of Wallpaper
+                    // Engine's, a damaged one) leaves its place to the next.
+                    let main = files
+                        .main
+                        .iter()
+                        .find_map(|path| Some((path.clone(), read(path, full_side)?)));
+                    let main_file = main.as_ref().map(|(path, _)| path.clone());
+                    let own: Vec<(isize, Option<IconImage>)> = others
+                        .iter()
+                        .filter_map(|&(monitor, r)| {
+                            let (_, list) = files.others.iter().find(|(at, _)| *at == r)?;
+                            // The first picture that can be read, unless it
+                            // is the main one: then nothing of its own.
+                            for path in list {
+                                if main_file.as_ref() == Some(path) {
+                                    return None;
+                                }
+                                if let Some(image) = read(path, full_side.map(|_| picture_side(r)))
+                                {
+                                    return Some((monitor, Some(image)));
+                                }
+                            }
+                            None
+                        })
+                        .collect();
+                    (main.map(|(_, image)| image), own)
                 };
-                let glass = sharp.map(|sharp| {
+                let keep_sharp = from_screen || full_side.is_some();
+                if let Some(sharp) = sharp {
                     let small = crate::backdrop::shrink(&sharp, 360);
                     let colours = crate::backdrop::shrink(&small, 128);
                     let pixels = wallpaper::pixels_of(&colours);
                     if let Some(source) = norbanner_theme::source_from_pixels(&pixels) {
                         let _ = tx.send(Work::Theme(generation, source));
                     }
-                    if from_screen || full_side.is_some() {
+                    if keep_sharp {
                         let _ = tx.send(Work::Wallpaper(generation, sharp));
                     }
                     wake(control);
-                    small
-                });
-                let Some(mut image) = glass else {
-                    return;
-                };
-                let radius = (image.width.max(image.height) / 30).max(2) as usize;
-                crate::backdrop::blur(&mut image, radius);
-                let _ = tx.send(Work::Backdrop(generation, image));
+                    let _ = tx.send(Work::Backdrop(generation, frosted(small)));
+                    wake(control);
+                }
+                // Every time, so a monitor showing the main picture again
+                // drops the one it had.
+                let walls = own
+                    .into_iter()
+                    .filter_map(|(monitor, sharp)| {
+                        let sharp = sharp?;
+                        let blurred = frosted(crate::backdrop::shrink(&sharp, 360));
+                        Some(OwnWall {
+                            monitor,
+                            sharp: keep_sharp.then_some(sharp),
+                            blurred,
+                        })
+                    })
+                    .collect();
+                let _ = tx.send(Work::MonitorWalls(generation, walls));
                 wake(control);
             });
     }
@@ -4114,7 +4184,7 @@ impl App {
     /// Norbanner's wallpaper comes back.
     fn engine_changed(&mut self, folder: Option<PathBuf>) {
         self.state.engine = folder.is_some();
-        self.engine_wallpaper = None;
+        self.engine_wallpaper = Vec::new();
         self.wallpaper_stamp = None;
         self.engine_watch = folder.and_then(|folder| {
             FileWatch::new(&folder, self.control.0 as isize, WM_ENGINE_WALLPAPER)
@@ -5562,12 +5632,21 @@ impl App {
                 }
             }
             Event::DisplayChange => {
+                let before: Vec<(isize, RECT)> =
+                    self.screens.iter().map(|s| (s.monitor, s.rect)).collect();
                 let synced = self.sync_screens();
                 self.sync_desks();
                 if let Err(error) = synced {
                     norbanner_shell::log::line(&format!(
                         "could not follow the displays: {error:#}"
                     ));
+                }
+                // Each monitor's own wallpaper is read for where it is now,
+                // and a new monitor gets its own.
+                let after: Vec<(isize, RECT)> =
+                    self.screens.iter().map(|s| (s.monitor, s.rect)).collect();
+                if before != after {
+                    self.read_wallpaper();
                 }
                 self.reserve_space();
                 self.mark_all_dirty();
@@ -6118,6 +6197,40 @@ impl App {
         self.mark_all_dirty();
     }
 
+    /// Lets go of the other monitors' own wallpapers.
+    fn forget_monitor_walls(&mut self) {
+        for wall in self.state.monitor_walls.drain(..) {
+            let (number, _) = wall.backdrop;
+            paint::forget_image(crate::state::image_key(&format!("desk-glass:{number}")));
+            paint::forget_image(crate::state::image_key(&format!("desk-wallpaper:{number}")));
+        }
+    }
+
+    /// A number for a monitor's own wallpaper, apart from the main ones
+    /// (which count up from 0): the images' keys never meet.
+    fn next_wall_number(&mut self) -> u32 {
+        self.wall_number = self.wall_number.wrapping_add(1);
+        (1 << 31) | (self.wall_number & 0x7fff_ffff)
+    }
+
+    /// Keeps on the graphics card only the wallpapers shown now (the
+    /// lens's pictures).
+    fn keep_gpu_wallpapers(&self) {
+        let shown: Vec<u32> = self
+            .state
+            .wallpaper
+            .iter()
+            .map(|(number, _)| *number)
+            .chain(
+                self.state
+                    .monitor_walls
+                    .iter()
+                    .filter_map(|wall| wall.wallpaper.as_ref().map(|(number, _)| *number)),
+            )
+            .collect();
+        self.gpu.keep_wallpapers(&shown);
+    }
+
     /// Lets go of the wallpaper that was shown before the one there is now.
     fn drop_old_wallpaper(&mut self) {
         if let Some((old, ..)) = self.state.wallpaper_before.take() {
@@ -6157,6 +6270,7 @@ impl App {
                         self.drop_old_wallpaper();
                     }
                     self.state.wallpaper = Some((next, Arc::new(image)));
+                    self.keep_gpu_wallpapers();
                     self.rest_at = Some(now + REST_AFTER);
                     // The animated one it replaces can go now.
                     self.wall_reading = None;
@@ -6165,6 +6279,24 @@ impl App {
                     if self.config.theme.liquid_glass {
                         self.mark_all_dirty();
                     }
+                }
+                Work::MonitorWalls(generation, walls) => {
+                    if !wallpaper_result_is_current(self.wallpaper_generation, generation) {
+                        continue;
+                    }
+                    self.forget_monitor_walls();
+                    let mut kept = Vec::with_capacity(walls.len());
+                    for wall in walls {
+                        let number = self.next_wall_number();
+                        kept.push(crate::state::MonitorWall {
+                            monitor: wall.monitor,
+                            wallpaper: wall.sharp.map(|image| (number, Arc::new(image))),
+                            backdrop: (number, Arc::new(wall.blurred)),
+                        });
+                    }
+                    self.state.monitor_walls = kept;
+                    self.keep_gpu_wallpapers();
+                    self.mark_all_dirty();
                 }
                 Work::Subject(number, image) => {
                     self.subject_wanted = None;

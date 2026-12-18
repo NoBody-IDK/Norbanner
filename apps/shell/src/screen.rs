@@ -1195,12 +1195,16 @@ impl Screen {
         if let Some((look, _)) = &mut glass
             && crate::ui::still_wallpaper(config, state)
         {
-            look.wallpaper =
-                gpu.wallpaper_picture(&state.wallpaper, self.surface.width, self.surface.height);
+            look.wallpaper = gpu.wallpaper_picture(
+                state.wallpaper_on(self.monitor),
+                self.surface.width,
+                self.surface.height,
+            );
         }
+        let backdrop = state.backdrop_on(self.monitor);
         let layer = if glass.is_some() {
             palette.surface_container_high
-        } else if state.backdrop.is_some() {
+        } else if backdrop.is_some() {
             // Cards over the glass let it through.
             palette.surface_container_highest.fade(0.45)
         } else if transparency.enabled {
@@ -1232,9 +1236,10 @@ impl Screen {
             shadow: palette.shadow,
             shadow_size: 14.0 * s,
             shadow_alpha: 0.55 * (1.0 - fs),
-            // Frosted glass: the blurred wallpaper under the theme's surface.
+            // Frosted glass: this monitor's blurred wallpaper under the
+            // theme's surface.
             glass: if config.appearance.glass() {
-                state.backdrop.clone()
+                backdrop
             } else {
                 None
             },
@@ -1330,6 +1335,7 @@ impl Screen {
                 pressed,
                 now,
                 layer,
+                monitor: self.monitor,
             };
             if let Some((rect, clip)) = beat.filter(|_| in_parts) {
                 ui.p.clip(clip);
@@ -1387,6 +1393,7 @@ impl Screen {
                     pressed: ui.pressed,
                     now: ui.now,
                     layer: ui.layer,
+                    monitor: ui.monitor,
                 };
                 dashboard::draw(&mut dash, r, dash_state);
             });

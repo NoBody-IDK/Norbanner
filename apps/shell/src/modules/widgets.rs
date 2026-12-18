@@ -388,7 +388,7 @@ pub fn draw(
         }
         let r = rect_of(widget, bounds, safe);
         placed.push((i, r));
-        if view.editing && widget.in_depth() && ui.state.subject.is_some() {
+        if view.editing && widget.in_depth() && ui.state.subject_on(ui.monitor).is_some() {
             // Its piece of the subject is drawn as the wallpaper has it: so
             // is the rest of its place, not under the editor's shade.
             ui.p.clip(r);
@@ -449,6 +449,7 @@ fn draw_one(
         pressed: ui.pressed,
         now: ui.now,
         layer: ui.layer,
+        monitor: ui.monitor,
     };
     // Turned in depth, while editing too: what is seen is what it is.
     // A clock in depth shows part of the wallpaper: it cannot turn.
@@ -596,7 +597,7 @@ pub const WALLPAPER_FADE: std::time::Duration = std::time::Duration::from_millis
 fn wallpaper(ui: &mut Ui, bounds: Rect) {
     let key = |number: u32| state::image_key(&format!("desk-wallpaper:{number}"));
     let mut shown = 1.0;
-    if let Some((number, image, since)) = &ui.state.wallpaper_before {
+    if let Some((number, image, since)) = ui.state.wallpaper_before_on(ui.monitor) {
         let t = ui.now.saturating_duration_since(*since).as_secs_f32();
         let t = (t / WALLPAPER_FADE.as_secs_f32()).min(1.0);
         if t < 1.0 {
@@ -604,7 +605,7 @@ fn wallpaper(ui: &mut Ui, bounds: Rect) {
             shown = t * t * (3.0 - 2.0 * t);
         }
     }
-    match ui.state.wallpaper.clone() {
+    match ui.state.wallpaper_on(ui.monitor).clone() {
         Some((number, image)) => {
             ui.p.faded(shown, |p| p.image(key(number), &image, bounds, 0.0));
         }
@@ -627,7 +628,7 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
             // The reference's Frosted Glass: the same glass, veiled by the
             // blurred picture.
             liquid_glass(ui, r, radius, bounds);
-            if let Some((generation, image)) = ui.state.backdrop.clone() {
+            if let Some((generation, image)) = ui.state.backdrop_on(ui.monitor) {
                 let key = state::image_key(&format!("desk-glass:{generation}"));
                 ui.p.faded(0.9, |painter| {
                     painter.image_window(key, &image, bounds, r, radius)
@@ -637,7 +638,7 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
         "dark" => {
             // Frosted, darker (brightness -0.3), same blur.
             liquid_glass(ui, r, radius, bounds);
-            if let Some((generation, image)) = ui.state.backdrop.clone() {
+            if let Some((generation, image)) = ui.state.backdrop_on(ui.monitor) {
                 let key = state::image_key(&format!("desk-glass:{generation}"));
                 ui.p.faded(0.9, |painter| {
                     painter.image_window(key, &image, bounds, r, radius)
@@ -647,7 +648,7 @@ fn draw_fence(ui: &mut Ui, fence: &Fence, bounds: Rect, palettes: (Palette, Pale
         }
         "solid" => ui.p.rect(r, radius, p.surface_container.fade(0.92)),
         _ => {
-            match ui.state.backdrop.clone() {
+            match ui.state.backdrop_on(ui.monitor) {
                 Some((generation, image)) => {
                     let key = state::image_key(&format!("desk-glass:{generation}"));
                     ui.p.image_window(key, &image, bounds, r, radius);
@@ -846,7 +847,7 @@ fn themed_folder(ui: &mut Ui, r: Rect, bounds: Rect) {
     ui.p.rect(tab, h * 0.07, p.primary.with_alpha(0.42));
     ui.p.rect(back, radius, p.primary.with_alpha(0.42));
     ui.p.rect(sheet, h * 0.05, white(0.5));
-    if let Some((generation, image)) = ui.state.backdrop.clone() {
+    if let Some((generation, image)) = ui.state.backdrop_on(ui.monitor) {
         let key = state::image_key(&format!("desk-glass:{generation}"));
         // Not whole, so the sheet is guessed behind the glass.
         ui.p.faded(0.86, |painter| {
@@ -989,7 +990,7 @@ fn card(ui: &mut Ui, widget: &Widget, r: Rect, bounds: Rect) {
         "liquid" => liquid_glass(ui, r, radius, bounds),
         "solid" => ui.p.rect(r, radius, p.surface_container.fade(0.92)),
         _ => {
-            match ui.state.backdrop.clone() {
+            match ui.state.backdrop_on(ui.monitor) {
                 Some((generation, image)) => {
                     let key = state::image_key(&format!("desk-glass:{generation}"));
                     ui.p.image_window(key, &image, bounds, r, radius);
@@ -1029,10 +1030,10 @@ pub(super) fn liquid_glass(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect) {
     // What is behind, as fresh as it gets: the sharp picture when there is
     // one (with a screen sample it is the capture itself, so it matches the
     // screen), the blurred copy as the fallback.
-    let live = if let Some((g, i)) = ui.state.wallpaper.clone() {
+    let live = if let Some((g, i)) = ui.state.wallpaper_on(ui.monitor).clone() {
         Some((false, g, i))
     } else {
-        ui.state.backdrop.clone().map(|(g, i)| (true, g, i))
+        ui.state.backdrop_on(ui.monitor).map(|(g, i)| (true, g, i))
     };
     match live {
         Some((true, generation, image)) => {
@@ -1051,7 +1052,7 @@ pub(super) fn liquid_glass(ui: &mut Ui, r: Rect, radius: f32, bounds: Rect) {
     }
     // A little frost and the glass's own faint tint: the least of it, so the
     // refracted picture stays the star.
-    if let Some((generation, image)) = ui.state.backdrop.clone() {
+    if let Some((generation, image)) = ui.state.backdrop_on(ui.monitor) {
         let key = state::image_key(&format!("desk-glass:{generation}"));
         ui.p.faded(0.07, |painter| {
             painter.image_window(key, &image, bounds, r, radius)
@@ -4054,7 +4055,7 @@ fn luma(c: Color) -> f32 {
 /// How light the wallpaper is under `r` (0 dark – 1 light), from its
 /// blurred copy.
 fn backdrop_luma(ui: &Ui, bounds: Rect, r: Rect) -> Option<f32> {
-    let (_, image) = ui.state.backdrop.clone()?;
+    let (_, image) = ui.state.backdrop_on(ui.monitor)?;
     let (iw, ih) = (image.width as f32, image.height as f32);
     if iw < 1.0 || ih < 1.0 {
         return None;

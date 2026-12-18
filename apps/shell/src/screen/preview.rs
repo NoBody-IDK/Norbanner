@@ -337,6 +337,7 @@ fn depth_clock() -> Result<()> {
                 pressed: false,
                 now: Instant::now(),
                 layer: palette.surface_container,
+                monitor: 0,
             };
             let extras = widgets::DeskExtras {
                 icons: &[],
@@ -585,6 +586,7 @@ fn desktop() -> Result<()> {
             pressed: false,
             now: Instant::now(),
             layer: palette.surface_container,
+            monitor: 0,
         };
         let extras = widgets::DeskExtras {
             icons: &icons,
@@ -705,6 +707,7 @@ fn star_play() -> Result<()> {
                 pressed: false,
                 now,
                 layer: palette.surface_container,
+                monitor: 0,
             };
             overlay::draw(
                 &mut ui,

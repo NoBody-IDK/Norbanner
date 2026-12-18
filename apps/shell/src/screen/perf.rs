@@ -249,6 +249,7 @@ fn frame_cost() -> Result<()> {
                     pressed: false,
                     now: Instant::now(),
                     layer: palette.surface_container,
+                    monitor: 0,
                 };
                 widgets::draw(
                     &mut ui,
@@ -304,6 +305,7 @@ fn frame_cost() -> Result<()> {
                 pressed: false,
                 now: Instant::now(),
                 layer: palette.surface_container,
+                monitor: 0,
             };
             widgets::draw_moving(&mut ui, bounds, &all, &moving, (palette, palette, true));
         });
@@ -347,6 +349,7 @@ fn frame_cost() -> Result<()> {
                     pressed: false,
                     now: still,
                     layer: palette.surface_container,
+                    monitor: 0,
                 };
                 let palettes = (palette, palette, true);
                 if whole || n < 2 {
@@ -466,6 +469,7 @@ fn memory_held() -> Result<()> {
                     pressed: false,
                     now: Instant::now(),
                     layer: palette.surface_container,
+                    monitor: 0,
                 };
                 if let Some((number, wall)) = &state.wallpaper {
                     let key = crate::state::image_key(&format!("perf-wall:{number}"));
